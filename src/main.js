@@ -12,6 +12,7 @@ import dos from "highlight.js/lib/languages/dos";
 import nginx from "highlight.js/lib/languages/nginx";
 import protobuf from "highlight.js/lib/languages/protobuf";
 import { platform } from "./platform.js";
+import { samePath, isPinned, setPinned, fileGroups, prioritizeTabs } from "./pins.js";
 import bmcLogo from "./assets/bmc-logo.png";
 import bmcQr from "./assets/bmc-qr.png";
 import markdownMark from "./assets/markdown-mark.png";
@@ -50,6 +51,7 @@ const DEFAULTS = {
   editor: "notepad", // notepad | vscode | notepadpp | custom
   editorPath: "",
   recent: [],
+  pinned: [],
 };
 
 let settings = { ...DEFAULTS };
@@ -66,9 +68,9 @@ function unsavedChanges() {
   return changes;
 }
 
-function saveSettings() {
+function saveSettings(immediate = false) {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
+  const flush = async () => {
     const changes = unsavedChanges();
     if (!Object.keys(changes).length) return;
     synced = { ...synced, ...changes };
@@ -77,8 +79,12 @@ function saveSettings() {
       $("#prefs-note").textContent = `Saved to ${where}`;
     } catch (e) {
       $("#prefs-note").textContent = `Couldn't save settings: ${e}`;
+      if (immediate) toast(`Couldn't save pinned files: ${e}`);
     }
-  }, 250);
+  };
+  // Pinning is an explicit durable action: don't wait for the preference debounce.
+  if (immediate) return flush();
+  saveTimer = setTimeout(flush, 250);
 }
 
 /** Another window changed settings: adopt them, keeping our own unsaved edits. */
@@ -88,7 +94,8 @@ function applyRemoteSettings(remote) {
   synced = { ...DEFAULTS, ...remote };
   settings = { ...synced, ...pending };
   applySettings();
-  renderRecent();
+  if (!same(before.pinned, settings.pinned) && !document.body.classList.contains("tab-dragging")) renderTabs();
+  else renderRecent();
   $("#tts-rate").value = String(settings.ttsRate);
   if (before.syntax !== settings.syntax && doc.path) renderDoc(doc.path, { keepScroll: true });
   const ttsKeys = Object.keys(settings).filter((k) => k.startsWith("tts") && k !== "ttsRate");
@@ -294,7 +301,7 @@ async function renderDoc(path, { keepScroll = false, scroll = 0, heading = null 
     file = await platform.readMarkdown(path);
   } catch (e) {
     toast(String(e));
-    settings.recent = settings.recent.filter((p) => p !== path);
+    settings.recent = settings.recent.filter((p) => !samePath(p, path));
     saveSettings();
     renderRecent();
     return false;
@@ -326,7 +333,7 @@ async function renderDoc(path, { keepScroll = false, scroll = 0, heading = null 
   tts.documentChanged();
   find.refresh();
 
-  settings.recent = [file.path, ...settings.recent.filter((p) => p !== file.path)].slice(0, 10);
+  settings.recent = [file.path, ...settings.recent.filter((p) => !samePath(p, file.path))].slice(0, 10);
   saveSettings();
   renderRecent();
   return true;
@@ -600,7 +607,24 @@ let activeTab = null;
 let tabSeq = 0;
 
 const baseName = (p) => p.split(/[\\/]/).pop();
-const samePath = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+const pinnedFile = (path) => isPinned(settings.pinned, path);
+
+function togglePin(path) {
+  if (!path) return;
+  settings.pinned = setPinned(settings.pinned, path, !pinnedFile(path));
+  renderTabs();
+  saveSettings(true);
+}
+
+// Same compact, monochrome pin indicator in the tab strip and file menu.
+function pinIcon() {
+  const icon = document.createElement("span");
+  icon.className = "pin-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 9V4l1-1H7l1 1v5l-3 3v2h14v-2zM12 14v7"/></svg>`;
+  return icon;
+}
 
 function rememberPosition() {
   if (!activeTab) return;
@@ -620,7 +644,8 @@ async function openFile(path, { replace = false, scroll = 0, heading = null, bac
     if (heading && existing === activeTab) scrollToHeading(heading);
     return existing;
   }
-  if (replace && activeTab) {
+  // Following a document link should not replace a pinned tab.
+  if (replace && activeTab && !pinnedFile(activeTab.path)) {
     const tab = activeTab;
     if (await renderDoc(path, { scroll, heading })) {
       tab.path = doc.path;
@@ -631,6 +656,7 @@ async function openFile(path, { replace = false, scroll = 0, heading = null, bac
     return tab;
   }
   const tab = { id: ++tabSeq, path, name: baseName(path), scroll, heading };
+  const previous = activeTab;
   const at = activeTab ? tabs.indexOf(activeTab) + 1 : tabs.length;
   tabs.splice(at, 0, tab);
   if (background) {
@@ -640,7 +666,7 @@ async function openFile(path, { replace = false, scroll = 0, heading = null, bac
   if (!(await activateTab(tab))) {
     tabs.splice(tabs.indexOf(tab), 1);
     activeTab = null;
-    const fallback = tabs[at - 1] || tabs[0];
+    const fallback = previous || tabs[0];
     if (fallback) await activateTab(fallback);
     else showWelcome();
     return null;
@@ -709,6 +735,7 @@ async function popOutTab(tab = activeTab) {
 
 function renderTabs() {
   const bar = $("#tab-list");
+  tabs.splice(0, tabs.length, ...prioritizeTabs(tabs, settings.pinned));
   bar.innerHTML = "";
   document.body.classList.toggle("has-tabs", tabs.length > 0);
   for (const tab of tabs) {
@@ -716,7 +743,10 @@ function renderTabs() {
     el.className = "tab";
     el.setAttribute("role", "tab");
     el.setAttribute("aria-selected", tab === activeTab);
-    el.title = tab.path;
+    const pinned = pinnedFile(tab.path);
+    el.classList.toggle("is-pinned", pinned);
+    el.title = pinned ? `Pinned: ${tab.path}` : tab.path;
+    if (pinned) el.setAttribute("aria-label", `${tab.name} (pinned)`);
     el.dataset.id = tab.id;
     const name = document.createElement("span");
     name.className = "tab-name";
@@ -729,6 +759,7 @@ function renderTabs() {
       e.stopPropagation();
       closeTab(tab);
     });
+    if (pinned) el.appendChild(pinIcon());
     el.append(name, close);
     el.addEventListener("mousedown", (e) => {
       if (e.button === 1) { e.preventDefault(); closeTab(tab); }
@@ -745,6 +776,7 @@ function renderTabs() {
     bar.appendChild(el);
     if (tab === activeTab) requestAnimationFrame(() => el.scrollIntoView({ block: "nearest", inline: "nearest" }));
   }
+  renderRecent();
 }
 
 // ---- drag a tab to reorder (pointer events; HTML drag-and-drop is taken by
@@ -771,11 +803,12 @@ function startTabDrag(e, el) {
   const reorder = () => {
     const prev = el.previousElementSibling;
     const next = el.nextElementSibling;
-    if (next) {
+    const sameGroup = (other) => other && other.classList.contains("is-pinned") === el.classList.contains("is-pinned");
+    if (sameGroup(next)) {
       const r = next.getBoundingClientRect();
       if (lastX > r.left + r.width / 2) bar.insertBefore(next, el);
     }
-    if (prev) {
+    if (sameGroup(prev)) {
       const r = prev.getBoundingClientRect();
       if (lastX < r.left + r.width / 2) bar.insertBefore(el, prev);
     }
@@ -822,6 +855,8 @@ function startTabDrag(e, el) {
     // Apply the new on-screen order to the tab list.
     const order = [...bar.children].map((c) => Number(c.dataset.id));
     tabs.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    // A pin may have been changed in another window during the drag.
+    if (tabs.some((t) => pinnedFile(t.path) !== bar.querySelector(`[data-id="${t.id}"]`)?.classList.contains("is-pinned"))) renderTabs();
   };
 
   el.addEventListener("pointermove", move);
@@ -832,6 +867,7 @@ function startTabDrag(e, el) {
 function showTabMenu(tab, x, y) {
   const menu = $("#tab-menu");
   const fileItems = tab.kind === "welcome" ? [] : [
+    [pinnedFile(tab.path) ? "Unpin file" : "Pin file", () => togglePin(tab.path)],
     ["Move to new window", () => popOutTab(tab)],
     ["Copy file path", async () => { await navigator.clipboard.writeText(tab.path); toast("File path copied"); }],
     null,
@@ -1137,21 +1173,48 @@ document.addEventListener("click", (e) => {
 function renderRecent() {
   const list = $("#recent-list");
   list.innerHTML = "";
-  if (!settings.recent.length) {
+  const groups = fileGroups(settings.pinned, settings.recent);
+  function heading(label) {
+    const el = document.createElement("div");
+    el.className = "recent-heading";
+    el.textContent = label;
+    list.appendChild(el);
+  }
+  function entry(p, pinned) {
+    const row = document.createElement("div");
+    row.className = "recent-entry";
+    const open = document.createElement("button");
+    const label = document.createElement("span");
+    label.className = "recent-name";
+    label.textContent = baseName(p);
+    open.appendChild(label);
+    open.title = p;
+    open.addEventListener("click", () => openFile(p));
+    if (tabs.some((t) => samePath(t.path, p))) open.classList.add("is-open");
+    const pin = document.createElement("button");
+    pin.className = `recent-pin${pinned ? " is-pinned" : ""}`;
+    pin.title = pinned ? "Unpin file" : "Pin file";
+    pin.setAttribute("aria-label", `${pin.title}: ${baseName(p)}`);
+    pin.setAttribute("aria-pressed", String(pinned));
+    pin.appendChild(pinIcon());
+    pin.addEventListener("click", () => togglePin(p));
+    row.append(open, pin);
+    list.appendChild(row);
+  }
+  if (groups.pinned.length) {
+    heading("Pinned files");
+    for (const p of groups.pinned) entry(p, true);
+    list.appendChild(document.createElement("hr"));
+    heading("Recent files");
+  }
+  if (!groups.recent.length) {
     const b = document.createElement("button");
     b.disabled = true;
     b.textContent = "No recent files";
     list.appendChild(b);
-    return;
   }
-  for (const p of settings.recent) {
-    const b = document.createElement("button");
-    b.textContent = p.split(/[\\/]/).pop();
-    b.title = p;
-    b.addEventListener("click", () => openFile(p));
-    if (tabs.some((t) => samePath(t.path, p))) b.classList.add("is-open");
-    list.appendChild(b);
-  }
+  else for (const p of groups.recent) entry(p, false);
+  if (!settings.recent.length) return;
   list.appendChild(document.createElement("hr"));
   const clear = document.createElement("button");
   clear.textContent = "Clear recent";
@@ -1226,8 +1289,8 @@ const actions = {
   "zoom-out"() { setPref("fontSize", Math.max(12, settings.fontSize - 1)); },
   "zoom-reset"() { setPref("fontSize", DEFAULTS.fontSize); },
   "reset-prefs"() {
-    const { recent, tocWidth } = settings;
-    settings = { ...DEFAULTS, recent, tocWidth };
+    const { recent, pinned, tocWidth } = settings;
+    settings = { ...DEFAULTS, recent, pinned, tocWidth };
     applySettings();
     saveSettings();
   },

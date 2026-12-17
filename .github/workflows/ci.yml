@@ -25,6 +25,9 @@ jobs:
 
       - run: npm ci
 
+      - name: JavaScript tests
+        run: npm test
+
       - name: Rust tests
         shell: bash
         working-directory: src-tauri
