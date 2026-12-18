@@ -39,5 +39,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: files-md-${{ github.ref_name }}-unsigned
+          name: files-md-unsigned
           path: src-tauri/target/release/files-md.exe
