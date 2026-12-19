@@ -25,6 +25,9 @@ jobs:
 
       - run: npm ci
 
+      - name: JavaScript tests
+        run: npm test
+
       - name: Rust tests
         shell: bash
         working-directory: src-tauri
@@ -36,5 +39,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: files-md-${{ github.ref_name }}-unsigned
+          name: files-md-unsigned
           path: src-tauri/target/release/files-md.exe

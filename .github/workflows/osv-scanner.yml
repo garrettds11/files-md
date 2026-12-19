@@ -1,13 +1,9 @@
-
 name: OSV Dependency Security
 
 on:
   push:
     branches:
       - main
-
-permissions:
-  contents: read
 
   pull_request:
     branches:

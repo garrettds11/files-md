@@ -188,6 +188,17 @@ button, input, select { font: inherit; color: inherit; }
 .submenu:hover > .menu-list { display: block; }
 .chev { color: var(--text-faint); }
 
+/* The pin list is not capped at ten files, so keep long menus scrollable. */
+#recent-list { max-height: calc(100vh - 80px); overflow-y: auto; }
+.recent-heading { padding: 5px 10px; font-size: 11px; color: var(--text-muted); font-weight: 600; }
+.recent-entry { display: flex; align-items: stretch; gap: 2px; }
+.recent-entry > button:first-child { flex: 1; min-width: 0; gap: 8px; }
+.recent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-list .recent-pin { flex: none; width: 30px; padding: 4px; justify-content: center; color: var(--text-muted); }
+.recent-pin:not(.is-pinned) .pin-icon { opacity: .45; }
+.recent-pin:hover .pin-icon, .recent-pin:focus-visible .pin-icon { opacity: 1; }
+.pin-icon { display: inline-flex; align-items: center; flex: none; color: var(--text-muted); }
+
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -301,6 +312,8 @@ body.has-tabs .tabbar { display: flex; }
   height: 29px;
 }
 .tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab.is-pinned + .tab:not(.is-pinned) { margin-left: 6px; }
+.tab.is-pinned .pin-icon { color: inherit; }
 .tab.dragging {
   position: relative;
   z-index: 3;
