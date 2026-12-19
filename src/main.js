@@ -640,7 +640,7 @@ async function openFile(path, { replace = false, scroll = 0, heading = null, bac
   const existing = tabs.find((t) => samePath(t.path, path));
   if (existing) {
     // Already open: switch to it (never open the same file twice in one window).
-    if (!background && existing !== activeTab) await activateTab(existing);
+    if (!background && existing !== activeTab && !(await activateTab(existing))) return null;
     if (heading && existing === activeTab) scrollToHeading(heading);
     return existing;
   }
@@ -656,25 +656,18 @@ async function openFile(path, { replace = false, scroll = 0, heading = null, bac
     return tab;
   }
   const tab = { id: ++tabSeq, path, name: baseName(path), scroll, heading };
-  const previous = activeTab;
   const at = activeTab ? tabs.indexOf(activeTab) + 1 : tabs.length;
   tabs.splice(at, 0, tab);
   if (background) {
     renderTabs();
     return tab;
   }
-  if (!(await activateTab(tab))) {
-    tabs.splice(tabs.indexOf(tab), 1);
-    activeTab = null;
-    const fallback = previous || tabs[0];
-    if (fallback) await activateTab(fallback);
-    else showWelcome();
-    return null;
-  }
+  if (!(await activateTab(tab))) return null;
   return tab;
 }
 
 async function activateTab(tab) {
+  const previous = activeTab;
   if (tab !== activeTab) rememberPosition();
   activeTab = tab;
   renderTabs();
@@ -688,6 +681,13 @@ async function activateTab(tab) {
     tab.path = doc.path;
     tab.name = baseName(doc.path);
     renderTabs();
+  } else {
+    const at = tabs.indexOf(tab);
+    if (at !== -1) tabs.splice(at, 1);
+    activeTab = null;
+    const fallback = previous && tabs.includes(previous) ? previous : tabs[at] || tabs[at - 1];
+    if (fallback) await activateTab(fallback);
+    else showWelcome();
   }
   return ok;
 }
@@ -1703,6 +1703,15 @@ async function start() {
     else applyRemoteSettings(remote);
   });
   await platform.onOpenFiles((req) => openPaths(req.paths));
+
+  // Keep pinned tabs visible after a restart without loading every document.
+  // The main window restores them before opening an explicit startup file or
+  // showing Welcome, so selecting a restored tab still loads it on demand.
+  if (platform.windowLabel() === "main") {
+    for (const path of fileGroups(settings.pinned, []).pinned) {
+      await openFile(path, { background: true });
+    }
+  }
 
   const initial = await platform.initialOpen().catch(() => null);
   if (initial?.paths?.length) await openPaths(initial.paths, { scroll: initial.scroll, heading: initial.heading });
